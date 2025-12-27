@@ -4,8 +4,9 @@ mod tests {
         prelude::*, verify, Block, BlockHash, BlockSpentOutputs, BlockTreeEntry,
         BlockValidationStateRef, ChainParams, ChainType, ChainstateManager,
         ChainstateManagerBuilder, Coin, Context, ContextBuilder, KernelError, Log, Logger,
-        ScriptPubkey, ScriptVerifyError, Transaction, TransactionSpentOutputs, TxIn, TxOut,
-        TxOutRef, VERIFY_ALL_PRE_TAPROOT, VERIFY_TAPROOT, VERIFY_WITNESS,
+        PrecomputationError, PrecomputedTransactionData, ScriptPubkey, ScriptVerifyError,
+        Transaction, TransactionSpentOutputs, TxIn, TxOut, VERIFY_ALL_PRE_TAPROOT, VERIFY_TAPROOT,
+        VERIFY_WITNESS,
     };
     use std::fs::File;
     use std::io::{BufRead, BufReader};
@@ -291,6 +292,9 @@ mod tests {
         let tx = Transaction::new(hex::decode(tx_hex).unwrap().as_slice()).unwrap();
         let dummy_output = TxOut::new(&script_pubkey, 100000);
 
+        let precomputed_txdata =
+            PrecomputedTransactionData::new(&tx, std::slice::from_ref(&dummy_output)).unwrap();
+
         // tx_index out of bounds
         let result = verify(
             &script_pubkey,
@@ -298,28 +302,18 @@ mod tests {
             &tx,
             999,
             Some(VERIFY_ALL_PRE_TAPROOT),
-            std::slice::from_ref(&dummy_output),
+            Some(&precomputed_txdata),
         );
         assert!(matches!(
             result,
             Err(KernelError::ScriptVerify(ScriptVerifyError::TxInputIndex))
         ));
 
-        let wrong_spent_outputs = vec![dummy_output.clone(), dummy_output.clone()];
-
         // two transaction outputs for one input
-        let result = verify(
-            &script_pubkey,
-            Some(0),
-            &tx,
-            0,
-            Some(VERIFY_ALL_PRE_TAPROOT),
-            &wrong_spent_outputs,
-        );
         assert!(matches!(
-            result,
-            Err(KernelError::ScriptVerify(
-                ScriptVerifyError::SpentOutputsMismatch
+            PrecomputedTransactionData::new(&tx, &vec![dummy_output.clone(), dummy_output.clone()]),
+            Err(KernelError::Precomputation(
+                PrecomputationError::SpentOutputsMismatch
             ))
         ));
 
@@ -330,7 +324,7 @@ mod tests {
             &tx,
             0,
             Some(0xFFFFFFFF),
-            std::slice::from_ref(&dummy_output),
+            Some(&precomputed_txdata),
         );
         assert!(matches!(
             result,
@@ -344,7 +338,7 @@ mod tests {
             &tx,
             0,
             Some(VERIFY_WITNESS),
-            std::slice::from_ref(&dummy_output),
+            Some(&precomputed_txdata),
         );
         assert!(matches!(
             result,
@@ -360,7 +354,7 @@ mod tests {
             &tx,
             0,
             Some(VERIFY_TAPROOT),
-            &Vec::<TxOut>::new(),
+            None::<&PrecomputedTransactionData>,
         );
         assert!(matches!(
             result,
@@ -565,7 +559,6 @@ mod tests {
         amount: i64,
         input: usize,
     ) -> Result<(), KernelError> {
-        let outputs: Vec<TxOutRef> = vec![];
         let spent_script_pubkey =
             ScriptPubkey::try_from(hex::decode(spent).unwrap().as_slice()).unwrap();
         let spending_tx = Transaction::new(hex::decode(spending).unwrap().as_slice()).unwrap();
@@ -575,7 +568,7 @@ mod tests {
             &spending_tx,
             input,
             Some(VERIFY_ALL_PRE_TAPROOT),
-            &outputs,
+            None::<&PrecomputedTransactionData>,
         )?;
         Ok(())
     }

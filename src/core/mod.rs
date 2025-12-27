@@ -1,5 +1,6 @@
 pub mod block;
 pub mod block_tree_entry;
+pub mod precomputed_txdata;
 pub mod script;
 pub mod transaction;
 pub mod verify;
@@ -9,6 +10,7 @@ pub use block::{
     TransactionSpentOutputs, TransactionSpentOutputsRef,
 };
 pub use block_tree_entry::BlockTreeEntry;
+pub use precomputed_txdata::{PrecomputedTransactionData, PrecomputedTransactionDataRef};
 pub use script::{ScriptPubkey, ScriptPubkeyRef};
 pub use transaction::{
     Transaction, TransactionRef, TxIn, TxInRef, TxOut, TxOutPoint, TxOutPointRef, TxOutRef, Txid,
@@ -16,9 +18,11 @@ pub use transaction::{
 };
 
 pub use block::{BlockHashExt, BlockSpentOutputsExt, CoinExt, TransactionSpentOutputsExt};
+pub use precomputed_txdata::PrecomputedTransactionDataExt;
 pub use script::ScriptPubkeyExt;
 pub use transaction::{TransactionExt, TxInExt, TxOutExt, TxOutPointExt, TxidExt};
 
+pub use precomputed_txdata::PrecomputationError;
 pub use verify::{verify, ScriptVerifyError};
 
 pub mod verify_flags {

@@ -4,7 +4,8 @@ use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 
 use bitcoinkernel::{
-    verify, KernelError, ScriptPubkey, ScriptVerifyError, Transaction, TxOut, VERIFY_WITNESS,
+    verify, KernelError, PrecomputedTransactionData, ScriptPubkey, ScriptVerifyError, Transaction,
+    TxOut, VERIFY_WITNESS,
 };
 
 #[derive(Debug, Arbitrary)]
@@ -41,13 +42,15 @@ fuzz_target!(|data: VerifyInput| {
         return;
     };
 
+    let precomputed_txdata = PrecomputedTransactionData::new(&transaction, &spent_outputs);
+
     let res = verify(
         &script_pubkey,
         data.amount,
         &transaction,
         data.input_index,
         data.flags,
-        &spent_outputs,
+        Some(&precomputed_txdata),
     );
 
     match res {

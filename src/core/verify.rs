@@ -36,12 +36,13 @@
 //! ## Basic verification with all consensus rules
 //!
 //! ```no_run
-//! # use bitcoinkernel::{prelude::*, Transaction, verify, VERIFY_ALL};
+//! # use bitcoinkernel::{prelude::*, PrecomputedTransactionData, Transaction, verify, VERIFY_ALL};
 //! # let spending_tx_bytes = vec![];
 //! # let prev_tx_bytes = vec![];
 //! # let spending_tx = Transaction::new(&spending_tx_bytes).unwrap();
 //! # let prev_tx = Transaction::new(&prev_tx_bytes).unwrap();
 //! let prev_output = prev_tx.output(0).unwrap();
+//! let precomputed_txdata = PrecomputedTransactionData::new(&spending_tx, &[prev_output]).unwrap();
 //!
 //! let result = verify(
 //!     &prev_output.script_pubkey(),
@@ -49,7 +50,7 @@
 //!     &spending_tx,
 //!     0,
 //!     Some(VERIFY_ALL),
-//!     &[prev_output],
+//!     Some(&precomputed_txdata),
 //! );
 //!
 //! match result {
@@ -61,26 +62,27 @@
 //! ## Verifying pre-Taproot transactions
 //!
 //! ```no_run
-//! # use bitcoinkernel::{prelude::*, Transaction, verify, VERIFY_ALL_PRE_TAPROOT};
+//! # use bitcoinkernel::{prelude::*, PrecomputedTransactionData, Transaction, verify, VERIFY_ALL_PRE_TAPROOT};
 //! # let spending_tx_bytes = vec![];
 //! # let prev_tx_bytes = vec![];
 //! # let spending_tx = Transaction::new(&spending_tx_bytes).unwrap();
 //! # let prev_tx = Transaction::new(&prev_tx_bytes).unwrap();
 //! # let prev_output = prev_tx.output(0).unwrap();
+//! # let precomputed_txdata = PrecomputedTransactionData::new(&spending_tx, &[prev_output]).unwrap();
 //! let result = verify(
 //!     &prev_output.script_pubkey(),
 //!     Some(prev_output.value()),
 //!     &spending_tx,
 //!     0,
 //!     Some(VERIFY_ALL_PRE_TAPROOT),
-//!     &[prev_output],
+//!     Some(&precomputed_txdata),
 //! );
 //! ```
 //!
 //! ## Verifying with multiple spent outputs
 //!
 //! ```no_run
-//! # use bitcoinkernel::{prelude::*, Transaction, verify, VERIFY_ALL};
+//! # use bitcoinkernel::{prelude::*, PrecomputedTransactionData, Transaction, verify, VERIFY_ALL};
 //! # let spending_tx_bytes = vec![];
 //! # let prev_tx1_bytes = vec![];
 //! # let prev_tx2_bytes = vec![];
@@ -91,6 +93,10 @@
 //!     prev_tx1.output(0).unwrap(),
 //!     prev_tx2.output(1).unwrap(),
 //! ];
+//! let precomputed_txdata = PrecomputedTransactionData::new(
+//!     &spending_tx,
+//!     &spent_outputs,
+//! ).unwrap();
 //!
 //! let result = verify(
 //!     &spent_outputs[0].script_pubkey(),
@@ -98,14 +104,14 @@
 //!     &spending_tx,
 //!     0,
 //!     Some(VERIFY_ALL),
-//!     &spent_outputs,
+//!     Some(&precomputed_txdata),
 //! );
 //! ```
 //!
 //! ## Handling verification errors
 //!
 //! ```no_run
-//! # use bitcoinkernel::{prelude::*, Transaction, verify, VERIFY_ALL, KernelError, ScriptVerifyError};
+//! # use bitcoinkernel::{prelude::*, PrecomputedTransactionData, Transaction, verify, VERIFY_ALL, KernelError, ScriptVerifyError};
 //! # let spending_tx_bytes = vec![];
 //! # let prev_tx_bytes = vec![];
 //! # let spending_tx = Transaction::new(&spending_tx_bytes).unwrap();
@@ -117,7 +123,7 @@
 //!     &spending_tx,
 //!     0,
 //!     Some(VERIFY_ALL),
-//!     &[prev_output],
+//!     None::<&PrecomputedTransactionData>,
 //! );
 //!
 //! match result {
@@ -150,8 +156,7 @@ use std::{
 };
 
 use libbitcoinkernel_sys::{
-    btck_ScriptVerificationFlags, btck_ScriptVerifyStatus, btck_TransactionOutput,
-    btck_script_pubkey_verify,
+    btck_ScriptVerificationFlags, btck_ScriptVerifyStatus, btck_script_pubkey_verify,
 };
 
 use crate::{
@@ -165,7 +170,7 @@ use crate::{
         BTCK_SCRIPT_VERIFY_STATUS_ERROR_INVALID_FLAGS_COMBINATION,
         BTCK_SCRIPT_VERIFY_STATUS_ERROR_SPENT_OUTPUTS_REQUIRED, BTCK_SCRIPT_VERIFY_STATUS_OK,
     },
-    KernelError, ScriptPubkeyExt, TransactionExt, TxOutExt,
+    KernelError, PrecomputedTransactionDataExt, ScriptPubkeyExt, TransactionExt,
 };
 
 /// No verification flags.
@@ -221,17 +226,14 @@ pub const VERIFY_ALL_PRE_TAPROOT: btck_ScriptVerificationFlags = VERIFY_P2SH
 /// * `input_index` - The zero-based index of the input within `tx_to` to verify
 /// * `flags` - Verification flags specifying which consensus rules to enforce. If `None`,
 ///   defaults to [`VERIFY_ALL`]. Combine multiple flags using bitwise OR (`|`).
-/// * `spent_outputs` - The outputs being spent by the transaction. For SegWit and Taproot,
-///   this should contain all outputs spent by all inputs in the transaction. For pre-SegWit,
-///   this can be empty or contain just the output being spent. The length must either be 0
-///   or match the number of inputs in the transaction.
+/// * `precomputed_txdata` - The precomputated transaction data containing the spent outputs
+///   and transaction hashes. May be `None` for pre-Taproot validation but reuse recommended
+///   when verifying multiple inputs of the same transaction to avoid repeat computation.
 ///
 /// # Returns
 ///
 /// * `Ok(())` - Verification succeeded; the input properly spends the output
 /// * `Err(KernelError::ScriptVerify(ScriptVerifyError::TxInputIndex))` - Input index out of bounds
-/// * `Err(KernelError::ScriptVerify(ScriptVerifyError::SpentOutputsMismatch))` - The spent_outputs
-///   length is non-zero but doesn't match the number of inputs
 /// * `Err(KernelError::ScriptVerify(ScriptVerifyError::InvalidFlags))` - Invalid verification flags
 /// * `Err(KernelError::ScriptVerify(ScriptVerifyError::InvalidFlagsCombination))` - Incompatible
 ///   combination of flags
@@ -245,7 +247,7 @@ pub const VERIFY_ALL_PRE_TAPROOT: btck_ScriptVerificationFlags = VERIFY_P2SH
 /// ## Verifying a P2PKH transaction
 ///
 /// ```no_run
-/// # use bitcoinkernel::{prelude::*, Transaction, TxOut, verify, VERIFY_ALL};
+/// # use bitcoinkernel::{prelude::*, PrecomputedTransactionData, Transaction, TxOut, verify, VERIFY_ALL};
 /// # let tx_bytes = vec![];
 /// # let spending_tx = Transaction::new(&tx_bytes).unwrap();
 /// # let prev_tx = Transaction::new(&tx_bytes).unwrap();
@@ -257,14 +259,14 @@ pub const VERIFY_ALL_PRE_TAPROOT: btck_ScriptVerificationFlags = VERIFY_P2SH
 ///     &spending_tx,
 ///     0,
 ///     Some(VERIFY_ALL),
-///     &[] as &[TxOut],
+///     None::<&PrecomputedTransactionData>,
 /// );
 /// ```
 ///
 /// ## Using custom flags
 ///
 /// ```no_run
-/// # use bitcoinkernel::{prelude::*, Transaction, TxOut, verify, VERIFY_P2SH, VERIFY_DERSIG};
+/// # use bitcoinkernel::{prelude::*, PrecomputedTransactionData, Transaction, TxOut, verify, VERIFY_P2SH, VERIFY_DERSIG};
 /// # let tx_bytes = vec![];
 /// # let spending_tx = Transaction::new(&tx_bytes).unwrap();
 /// # let prev_output = spending_tx.output(0).unwrap();
@@ -277,7 +279,7 @@ pub const VERIFY_ALL_PRE_TAPROOT: btck_ScriptVerificationFlags = VERIFY_P2SH
 ///     &spending_tx,
 ///     0,
 ///     Some(custom_flags),
-///     &[] as &[TxOut],
+///     None::<&PrecomputedTransactionData>,
 /// );
 /// ```
 ///
@@ -291,18 +293,12 @@ pub fn verify(
     tx_to: &impl TransactionExt,
     input_index: usize,
     flags: Option<u32>,
-    spent_outputs: &[impl TxOutExt],
+    precomputed_txdata: Option<&impl PrecomputedTransactionDataExt>,
 ) -> Result<(), KernelError> {
     let input_count = tx_to.input_count();
 
     if input_index >= input_count {
         return Err(KernelError::ScriptVerify(ScriptVerifyError::TxInputIndex));
-    }
-
-    if !spent_outputs.is_empty() && spent_outputs.len() != input_count {
-        return Err(KernelError::ScriptVerify(
-            ScriptVerifyError::SpentOutputsMismatch,
-        ));
     }
 
     let kernel_flags = if let Some(flag) = flags {
@@ -315,14 +311,7 @@ pub fn verify(
     };
 
     let kernel_amount = amount.unwrap_or_default();
-    let kernel_spent_outputs: Vec<*const btck_TransactionOutput> =
-        spent_outputs.iter().map(|utxo| utxo.as_ptr()).collect();
-
-    let spent_outputs_ptr = if kernel_spent_outputs.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        kernel_spent_outputs.as_ptr() as *mut *const btck_TransactionOutput
-    };
+    let precomputed_txdata_ptr = precomputed_txdata.map_or(std::ptr::null(), |data| data.as_ptr());
 
     let mut status = ScriptVerifyStatus::Ok.into();
 
@@ -331,8 +320,7 @@ pub fn verify(
             script_pubkey.as_ptr(),
             kernel_amount,
             tx_to.as_ptr(),
-            spent_outputs_ptr,
-            spent_outputs.len(),
+            precomputed_txdata_ptr,
             input_index as u32,
             kernel_flags,
             &mut status,
@@ -436,12 +424,6 @@ pub enum ScriptVerifyError {
     /// internal consistency rules.
     InvalidFlagsCombination,
 
-    /// The spent_outputs array length doesn't match the input count.
-    ///
-    /// When spent_outputs is non-empty, it must contain exactly one output
-    /// for each input in the transaction.
-    SpentOutputsMismatch,
-
     /// Spent outputs are required but were not provided.
     SpentOutputsRequired,
 
@@ -457,7 +439,6 @@ impl Display for ScriptVerifyError {
             ScriptVerifyError::InvalidFlagsCombination => {
                 write!(f, "Invalid combination of verification flags")
             }
-            ScriptVerifyError::SpentOutputsMismatch => write!(f, "Spent outputs mismatch"),
             ScriptVerifyError::SpentOutputsRequired => {
                 write!(f, "Spent outputs required for verification")
             }
@@ -610,7 +591,6 @@ mod tests {
             ScriptVerifyError::TxInputIndex,
             ScriptVerifyError::InvalidFlags,
             ScriptVerifyError::InvalidFlagsCombination,
-            ScriptVerifyError::SpentOutputsMismatch,
             ScriptVerifyError::SpentOutputsRequired,
             ScriptVerifyError::Invalid,
         ];
